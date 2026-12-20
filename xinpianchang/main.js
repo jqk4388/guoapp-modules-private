@@ -11,6 +11,12 @@ const stateKey = "session_v1";
 const pendingKey = "qr_pending_v1";
 const wafChallengeMarker = "XINPIANCHANG_WAF_REQUIRED:";
 const wafCookieNames = ["_ward", "tt_scid", "s_v_web_id", "x-web-secsdk-uid", "ttwid", "__ac_nonce", "__ac_signature", "__ac_referer"];
+const ephemeralWafCookies = ["_wafchallengeid", "_waftokenid"];
+
+function isTransientWafCookie(name) {
+  const lower = String(name || "").toLowerCase();
+  return lower.indexOf("_waf") === 0 || wafCookieNames.indexOf(lower) >= 0;
+}
 
 function cleanText(value) {
   return String(value === undefined || value === null ? "" : value).replace(/\s+/g, " ").trim();
@@ -152,6 +158,9 @@ function mergeResponseCookies(jar, headers) {
     if (name === "") {
       return;
     }
+    if (isTransientWafCookie(name)) {
+      return;
+    }
     let expires = 0;
     let remove = false;
     row.split(";").slice(1).forEach((part) => {
@@ -186,6 +195,12 @@ function mergeResponseCookies(jar, headers) {
 function request(url, options) {
   const input = options || {};
   const session = loadSession();
+  // 详情接口无需浏览器挑战 Cookie；旧会话里残留的 _ward 等会触发官网 HTTP 444。
+  Object.keys(session.cookies || {}).forEach((name) => {
+    if (isTransientWafCookie(name)) {
+      delete session.cookies[name];
+    }
+  });
   const headers = {
     Accept: input.accept || "application/json, text/plain, */*",
     "Accept-Language": "zh-CN,zh;q=0.9",
@@ -589,6 +604,28 @@ function fetchDetailResponse(id) {
   });
 }
 
+function fetchDetailApi(id) {
+  const response = request(origin + "/api/xpc/article/" + encodeURIComponent(id), {
+    referer: origin + "/a" + id,
+    accept: "application/json, text/plain, */*",
+    timeoutMs: 30000,
+  });
+  if (response.status < 200 || response.status >= 300) {
+    const error = new Error(siteName + " 作品详情请求失败（HTTP " + response.status + "）");
+    error.httpStatus = response.status;
+    throw error;
+  }
+  const json = parseJson(response, "作品详情");
+  if (Number(json.status) !== 0) {
+    throw new Error(cleanText(json.message || json.msg) || siteName + " 作品详情返回异常");
+  }
+  const data = json.data;
+  if (!data || typeof data !== "object" || !articleIdOf(data.id)) {
+    throw new Error(siteName + " 作品详情数据异常");
+  }
+  return data;
+}
+
 function detailFromHtml(response, id) {
   const html = typeof response.body === "string" ? response.body : "";
   if (html.indexOf("__waf_verification_challenge") >= 0 || html.indexOf("wafCaptchaVerifyData") >= 0) {
@@ -625,19 +662,8 @@ function warmSiteSession() {
 
 function detailData(sourceId) {
   const id = validArticleId(sourceId);
-  const session = loadSession();
-  if (cookieHeader(session.cookies) === "") {
-    warmSiteSession();
-  }
-  let detail = detailFromHtml(fetchDetailResponse(id), id);
-  if (!detail) {
-    warmSiteSession();
-    detail = detailFromHtml(fetchDetailResponse(id), id);
-  }
-  if (!detail) {
-    throw new Error(siteName + " 详情页未包含作品数据，作品可能已下架");
-  }
-  return detail;
+  // 详情接口直接返回完整作品数据、播放令牌和媒体 ID，不需要经过 HTML 页面的 WAF 校验。
+  return fetchDetailApi(id);
 }
 
 function bytesToBase64(body) {
@@ -892,16 +918,52 @@ function logoutAccount() {
   return accountView(session);
 }
 
+// 把模块保存的登录态交给验证 WebView；只导出仍然有效的 Cookie。
+function exportWebCookies() {
+  const session = loadSession();
+  const now = unixNow();
+  const cookies = [];
+  Object.keys(session.cookies || {}).forEach((name) => {
+    if (ephemeralWafCookies.indexOf(name.toLowerCase()) >= 0) {
+      return;
+    }
+    const entry = session.cookies[name];
+    if (!entry || entry.value === "" || entry.value === "deleted") {
+      return;
+    }
+    if (entry.expires > 0 && entry.expires <= now) {
+      return;
+    }
+    cookies.push({
+      name,
+      value: String(entry.value),
+      expires: entry.expires > 0 ? entry.expires : 0,
+    });
+  });
+  return {
+    url: origin + "/",
+    loggedIn: session.loggedIn === true,
+    cookies,
+  };
+}
+
 function isWafCookie(name) {
-  const lower = name.toLowerCase();
-  return lower.indexOf("_waf_") === 0 || wafCookieNames.indexOf(lower) >= 0;
+  const lower = String(name || "").toLowerCase();
+  return lower.indexOf("_wafchallengeid") !== 0 && lower.indexOf("_waftokenid") !== 0 && isTransientWafCookie(name);
 }
 
 function importWafCookies(payload) {
   const input = payload && typeof payload === "object" ? payload : {};
-  const rows = Array.isArray(input.cookies) ? input.cookies : [];
+  const rows = Array.isArray(input.cookies)
+    ? input.cookies
+    : (input.cookies && typeof input.cookies === "object"
+      ? Object.keys(input.cookies).map((name) => ({ name, value: input.cookies[name] }))
+      : []);
   const session = loadSession();
   const imported = [];
+  ephemeralWafCookies.forEach((name) => {
+    delete session.cookies[name];
+  });
   rows.forEach((item) => {
     let name = "";
     let value = "";
@@ -1139,6 +1201,9 @@ module.exports = {
     }
     if (name === "import_waf_cookies") {
       return importWafCookies(payload);
+    }
+    if (name === "web_cookies" || name === "export_cookies") {
+      return exportWebCookies();
     }
     throw new Error(siteName + " 不支持的账号操作 " + name);
   },
