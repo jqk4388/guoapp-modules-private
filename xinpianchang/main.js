@@ -6,7 +6,8 @@ const modApiOrigin = "https://mod-api.xinpianchang.com";
 const modAppKey = "61a2f329348b3bf77";
 const pageSize = 24;
 const editorCategoryId = "editor_rec";
-const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
+// 官网会直接对 macOS Chrome/150 的 UA 返回空 403；统一使用 Windows Chrome 150 的浏览器身份。
+const userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
 const stateKey = "session_v1";
 const pendingKey = "qr_pending_v1";
 const wafChallengeMarker = "XINPIANCHANG_WAF_REQUIRED:";
@@ -192,6 +193,32 @@ function mergeResponseCookies(jar, headers) {
   return jar;
 }
 
+function hostnameOf(url) {
+  const match = /^[a-z][a-z0-9+.-]*:\/\/([^\/?#]+)/i.exec(String(url || ""));
+  if (!match) {
+    return "";
+  }
+  return match[1].toLowerCase().replace(/^[^@]*@/, "").replace(/:\d+$/, "").replace(/\.+$/, "");
+}
+
+function registrableDomain(host) {
+  const parts = String(host || "").split(".");
+  return parts.length <= 2 ? host : parts.slice(-2).join(".");
+}
+
+// 按浏览器 fetch 规范生成 Sec-Fetch-Site：同源 / 同站（www 与 passport、mod-api）/ 跨站 / 无来源。
+function fetchSiteOf(url, referer) {
+  const target = hostnameOf(url);
+  const source = hostnameOf(referer);
+  if (target === "" || source === "") {
+    return "none";
+  }
+  if (target === source) {
+    return "same-origin";
+  }
+  return registrableDomain(target) === registrableDomain(source) ? "same-site" : "cross-site";
+}
+
 function request(url, options) {
   const input = options || {};
   const session = loadSession();
@@ -201,14 +228,22 @@ function request(url, options) {
       delete session.cookies[name];
     }
   });
+  const referer = input.referer || origin + "/";
   const headers = {
     Accept: input.accept || "application/json, text/plain, */*",
     "Accept-Language": "zh-CN,zh;q=0.9",
-    Referer: input.referer || origin + "/",
+    Referer: referer,
     "User-Agent": userAgent,
-    "Sec-Fetch-Mode": input.navigate ? "navigate" : "cors",
-    "Sec-Fetch-Dest": input.navigate ? "document" : "empty",
+    "sec-ch-ua": '"Chromium";v="150", "Google Chrome";v="150", "Not_A Brand";v="24"',
+    "sec-ch-ua-mobile": "?0",
+    "sec-ch-ua-platform": '"Windows"',
+    "Sec-Fetch-Mode": input.navigate ? "navigate" : (input.binary ? "no-cors" : "cors"),
+    "Sec-Fetch-Dest": input.navigate ? "document" : (input.binary ? "image" : "empty"),
+    "Sec-Fetch-Site": fetchSiteOf(url, referer),
   };
+  if (input.navigate) {
+    headers["Upgrade-Insecure-Requests"] = "1";
+  }
   if (input.origin) {
     headers.Origin = input.origin;
   }

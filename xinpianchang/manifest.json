@@ -1,8 +1,8 @@
 {
   "id": "xinpianchang",
   "name": "新片场",
-  "version": "1.1.6",
-  "description": "新片场编辑精选、动态分类、搜索、官方详情接口、多清晰度播放与微信扫码登录",
+  "version": "1.1.7",
+  "description": "新片场编辑精选、动态分类、搜索、官方详情接口、多清晰度播放与微信扫码登录（修复 403，使用 Windows Chrome 浏览器请求头）",
   "runtime": "js",
   "api": 1,
   "adult": false,
@@ -24,7 +24,7 @@
   "hostSuffixes": [
     ".xinpianchang.com"
   ],
-  "browserFingerprint": true,
+  "browserFingerprint": false,
   "capabilities": [
     "search",
     "account"
